@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Print "<ratingKey> <rating 0-10>" for the track Plexamp is playing.
+
+Plexamp's own MPRIS player (the 4.50 beta) has no track id or rating, so this
+asks the Plexamp players (this one and those on the LAN) for their track key
+and checks its title against the one MPRIS reports. Lookups are cached per
+track in $XDG_RUNTIME_DIR, so the three bars polling every second only hit the server when the track changes.
+Prints nothing if it can't tell. Needs ~/.config/waybar/plex.env.
+  plextrack            current track, cached
+  plextrack --fresh    skip the cache (re-reads the rating from the server)
+"""
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+import xml.etree.ElementTree as ET
+
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+CACHE = os.path.join(RUNTIME, "waybar-plextrack.json")
+ENV = os.path.expanduser("~/.config/waybar/plex.env")
+
+
+def mpris(field):
+    r = subprocess.run(["playerctl", "-p", "plexamp", "metadata", field],
+                       capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def plex_env():
+    env = {}
+    with open(ENV) as f:
+        for line in f:
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.strip().split("=", 1)
+                env[k] = v.strip("'\"")
+    return env["PLEX_URL"].rstrip("/"), env["PLEX_TOKEN"]
+
+
+def players():
+    """localhost plus the LAN Plexamp players plexvol has found (GDM)."""
+    hosts = ["localhost"]
+    try:
+        with open(os.path.join(RUNTIME, "plexvol-players.json")) as f:
+            hosts += json.load(f)["hosts"]
+    except Exception:
+        hosts += discover()
+    return hosts
+
+
+def discover():
+    import socket
+    import time
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.settimeout(0.3)
+    s.sendto(b"M-SEARCH * HTTP/1.1\r\n\r\n", ("255.255.255.255", 32412))
+    found, end = set(), time.time() + 1.0
+    while time.time() < end:
+        try:
+            data, addr = s.recvfrom(4096)
+        except socket.timeout:
+            continue
+        if b"Product: Plexamp" in data:
+            found.add(addr[0])
+    return sorted(found)
+
+
+def timeline_key(host):
+    url = f"http://{host}:32500/player/timeline/poll?wait=0&commandID=1"
+    try:
+        with urllib.request.urlopen(url, timeout=1.5) as r:
+            root = ET.fromstring(r.read())
+    except Exception:
+        return None
+    for tl in root.findall("Timeline"):
+        if tl.get("type") == "music" and tl.get("state") in ("playing", "paused", "buffering"):
+            return tl.get("ratingKey")
+    return None
+
+
+def lookup(title, artist):
+    """Find which player's track has this title; return (key, rating 0-10).
+
+    The server's /status/sessions often lists nothing for Plexamp, so ask
+    the players' companion APIs for their track key and check its title.
+    """
+    url, token = plex_env()
+    best = None
+    for host in players():
+        key = timeline_key(host)
+        if not key:
+            continue
+        req = urllib.request.Request(f"{url}/library/metadata/{key}",
+                                     headers={"X-Plex-Token": token})
+        try:
+            with urllib.request.urlopen(req, timeout=3) as r:
+                m = ET.fromstring(r.read()).find("Track")
+        except Exception:
+            continue
+        if m is None or m.get("title") != title:
+            continue
+        hit = (key, round(float(m.get("userRating") or 0)))
+        if artist in (m.get("originalTitle"), m.get("grandparentTitle")):
+            return hit
+        best = best or hit
+    return best
+
+
+def main():
+    title, artist = mpris("title"), mpris("artist")
+    if not title:
+        return
+    sig = f"{title}\x1f{artist}"
+    with open(CACHE + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(CACHE) as f:
+                c = json.load(f)
+        except Exception:
+            c = {}
+        if c.get("sig") != sig or "--fresh" in sys.argv:
+            try:
+                hit = lookup(title, artist)
+            except Exception:
+                hit = None
+            c = {"sig": sig, "hit": hit}
+            with open(CACHE, "w") as f:
+                json.dump(c, f)
+    if c.get("hit"):
+        print(*c["hit"])
+
+
+if __name__ == "__main__":
+    main()

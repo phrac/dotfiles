@@ -67,8 +67,10 @@ PY
 
 # 2. Fall back to this machine's own player, if it has something loaded.
 if [[ -z $key ]]; then
-  trackid=$(playerctl -p Plexamp metadata mpris:trackid 2>/dev/null)
-  [[ $trackid =~ /library/metadata/([0-9]+) ]] && key=${BASH_REMATCH[1]} && what=local
+  # plextrack asks the Plexamp players themselves (the server often lists no
+  # session for Plexamp) and checks the title against MPRIS.
+  read -r key _ < <("$HOME/.config/waybar/scripts/plextrack")
+  [[ -n $key ]] && what=local
 fi
 [[ -n $key ]] || exit 0            # nothing playing anywhere: stay quiet
 

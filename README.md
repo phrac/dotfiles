@@ -83,8 +83,8 @@ All three monitors on a normal day. Private content (chat messages, browser tabs
 | `wofi` | `~/.config/wofi/` | Launcher theme, shared with the bars' menus |
 | `kitty` | `~/.config/kitty/` | Terminal |
 | `thunar` | `~/.config/Thunar/` | File manager: Quick Look custom action, bound to <kbd>Space</kbd> |
-| `bin` | `~/.local/bin/` | `quicklook`, the Sushi helper the Thunar action calls; the Plexamp helpers `plexvol`, `plexrate-set` and `plexamp-mpris` |
-| `plexamp` | `~/.config/systemd/user/`, `~/.local/share/applications/` | The `plexamp-mpris` user service and a Plexamp launcher with the Wayland fix |
+| `bin` | `~/.local/bin/` | `quicklook`, the Sushi helper the Thunar action calls; the Plexamp helpers `plexvol` and `plexrate-set` |
+| `plexamp` | `~/.local/share/applications/` | A Plexamp launcher with the Wayland fix |
 | `zsh` | `~/.zshrc` | Shell (oh-my-zsh) |
 | `emacs` | `~/.doom.d/` | Doom Emacs |
 
@@ -107,6 +107,7 @@ All of them live in `waybar/.config/waybar/scripts/`. They print Waybar JSON, an
 | `nowplaying` | Plexamp now playing. The tooltip shows the track's star rating, with half stars |
 | `plexrate` | Scroll on Now Playing to rate the track up or down half a star. Writes the rating to your Plex server |
 | `plexamp-art` | Album art for the Now Playing module |
+| `plextrack` | Finds the playing track's Plex ID and rating, which the Plexamp beta's MPRIS player leaves out. Asks the Plexamp players for their track key, checks the title on the Plex server, and caches the answer per track |
 | `tip.jq` | Turns plain-text tooltips into Pango markup that matches the theme |
 
 Scripts that run once per monitor (`llm`, `updates`) take turns with `flock` and share a short-lived result. That way three monitors don't triple the requests or trip over pacman's lock.
@@ -136,7 +137,6 @@ Enable the notification daemon as a user service. niri starts Waybar itself.
 
 ```sh
 systemctl --user enable --now swaync
-systemctl --user enable --now plexamp-mpris   # playerctl / media keys for Plexamp
 ```
 
 ### Make it yours
@@ -177,6 +177,7 @@ If you don't run some of these services, drop the matching module from `config.j
 - **One Waybar process for both bars.** `config.jsonc` is an array holding the top and bottom bars. With two separate Waybar processes, a reload (`SIGUSR2`) aborts one of them in GLib's D-Bus code.
 - **Some tooltips can't be styled.** Waybar shows the `cpu`, `memory`, `temperature`, `disk`, `wireplumber` and `wlr/taskbar` tooltips as plain text, so Pango markup there appears as raw `<span>` tags. Those modules use the same layout in plain text. Custom modules and `clock` render markup, which is why Now Playing is a script rather than the built-in `mpris` module, and the notification module must not set `"escape": true`, because `tip.jq` already escapes.
 - **Plexamp as a remote.** When the desktop's Plexamp is idle and another Plexamp on the LAN is playing, `plexvol` finds it with Plex's GDM broadcast and sets its volume through that player's companion API on port 32500. Otherwise it falls back to `wpctl`.
+- **The Plexamp beta (4.50) publishes MPRIS as `plexamp`,** lowercase; 4.13 used `Plexamp`, and `playerctl -p` is case-sensitive. It shows a remote player's track too, but leaves out the track id and rating (hence `plextrack`) and doesn't advance the position while acting as a remote.
 - **The Plexamp beta (WebKitGTK) shows a blank window** because the AppImage bundles an old `libwayland-client` that the system Mesa can't use (`Could not create default EGL display: EGL_BAD_PARAMETER`). The launcher in `plexamp/` preloads the system copy.
 - **Thunar overwrites `accels.scm` on exit,** which replaces the stow symlink with a regular file. The Space binding survives, but later shortcut changes won't reach the repo until you copy the file back.
 - **swaync replaces mako.** Only one notification daemon can own `org.freedesktop.Notifications`.

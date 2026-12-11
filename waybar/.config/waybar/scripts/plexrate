@@ -10,16 +10,15 @@ conf=$HOME/.config/waybar/plex.env
 [[ -r $conf ]] || { notify-send -a Plexamp "Rating not set up" "Create $conf with PLEX_URL and PLEX_TOKEN"; exit 1; }
 source "$conf"
 
-trackid=$(playerctl -p Plexamp metadata mpris:trackid 2>/dev/null)
-[[ $trackid =~ /library/metadata/([0-9]+) ]] && key=${BASH_REMATCH[1]}
+# The beta's MPRIS has no track id or rating: plextrack finds both.
+read -r key srv < <("$HOME/.config/waybar/scripts/plextrack")
 [[ -n $key ]] || exit 0
 
 cache=${XDG_RUNTIME_DIR:-/tmp}/waybar-plexrating-$key
 if [[ -f $cache ]]; then
   cur=$(<"$cache")
 else
-  r=$(playerctl -p Plexamp metadata xesam:userRating 2>/dev/null)
-  cur=$(awk -v r="${r:-0}" 'BEGIN { printf "%d", r * 10 + 0.5 }')
+  cur=${srv:-0}
 fi
 
 case $1 in
