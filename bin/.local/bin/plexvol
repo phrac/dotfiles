@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Volume keys that follow Plexamp.
+
+  plexvol up|down|mute
+
+If this desktop's Plexamp is idle and a Plexamp player elsewhere on the LAN is
+playing (i.e. the desktop is acting as its remote), change that player's volume
+through its companion API. Otherwise fall back to the local PipeWire sink.
+"""
+
+import fcntl
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+STEP = 5                      # percent per key press / knob detent
+WPCTL_STEP = "0.1"            # local fallback step, as before
+CACHE_TTL = 300               # seconds between LAN rediscoveries
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+CACHE = os.path.join(RUNTIME, "plexvol-players.json")
+LOCK = os.path.join(RUNTIME, "plexvol.lock")
+MUTE_STATE = os.path.join(RUNTIME, "plexvol-mute.json")
+CLIENT_ID = "plexvol-desktop"
+
+_cmd = int(time.time() * 1000) % 1_000_000
+
+
+def api(host, path, **params):
+    global _cmd
+    _cmd += 1
+    params.update(commandID=_cmd, **{"X-Plex-Client-Identifier": CLIENT_ID})
+    url = f"http://{host}:32500{path}?{urllib.parse.urlencode(params)}"
+    with urllib.request.urlopen(url, timeout=1.5) as r:
+        return r.read().decode()
+
+
+def music_timeline(host):
+    try:
+        root = ET.fromstring(api(host, "/player/timeline/poll", wait=0))
+    except Exception:
+        return None
+    for tl in root.findall("Timeline"):
+        if tl.get("type") == "music":
+            return tl.attrib
+    return None
+
+
+def discover():
+    """GDM broadcast; returns IPs of Plexamp players other than this machine."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.settimeout(0.3)
+    s.sendto(b"M-SEARCH * HTTP/1.1\r\n\r\n", ("255.255.255.255", 32412))
+    found, end = set(), time.time() + 1.0
+    while time.time() < end:
+        try:
+            data, addr = s.recvfrom(4096)
+        except socket.timeout:
+            continue
+        text = data.decode(errors="replace")
+        if "Product: Plexamp" in text:
+            found.add(addr[0])
+    out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True,
+                         text=True).stdout
+    local = {line.split()[3].split("/")[0] for line in out.splitlines()}
+    return sorted(found - local)
+
+
+def remote_players(refresh=False):
+    if not refresh:
+        try:
+            with open(CACHE) as f:
+                c = json.load(f)
+            if time.time() - c["at"] < CACHE_TTL and c["hosts"]:
+                return c["hosts"]
+        except Exception:
+            pass
+    hosts = discover()
+    with open(CACHE, "w") as f:
+        json.dump({"at": time.time(), "hosts": hosts}, f)
+    return hosts
+
+
+def playing_remote():
+    """(host, timeline) of a remote Plexamp that is playing, else None."""
+    local = music_timeline("localhost")
+    if local and local.get("state") == "playing":
+        return None  # local playback: local volume keys are what you want
+    for refresh in (False, True):
+        for host in remote_players(refresh):
+            tl = music_timeline(host)
+            if tl and tl.get("state") == "playing":
+                return host, tl
+    return None
+
+
+def set_remote(host, vol):
+    api(host, "/player/playback/setParameters", volume=max(0, min(100, vol)))
+
+
+def local(action):
+    sink = "@DEFAULT_AUDIO_SINK@"
+    cmd = {"up": ["wpctl", "set-volume", sink, WPCTL_STEP + "+"],
+           "down": ["wpctl", "set-volume", sink, WPCTL_STEP + "-"],
+           "mute": ["wpctl", "set-mute", sink, "toggle"]}[action]
+    subprocess.run(cmd)
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else ""
+    if action not in ("up", "down", "mute"):
+        sys.exit("usage: plexvol up|down|mute")
+    # Serialize: a spinning knob fires many presses; each must see the last.
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        found = playing_remote()
+        if not found:
+            return local(action)
+        host, tl = found
+        vol = int(tl.get("volume", 100))
+        if action == "mute":
+            try:
+                with open(MUTE_STATE) as f:
+                    saved = json.load(f)
+            except Exception:
+                saved = {}
+            if vol == 0 and host in saved:
+                set_remote(host, saved.pop(host))
+            else:
+                saved[host] = vol
+                set_remote(host, 0)
+            with open(MUTE_STATE, "w") as f:
+                json.dump(saved, f)
+        else:
+            set_remote(host, vol + (STEP if action == "up" else -STEP))
+
+
+if __name__ == "__main__":
+    main()

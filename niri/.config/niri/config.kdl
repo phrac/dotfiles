@@ -108,19 +108,20 @@ input {
 
 
 
-output "DP-1" {
+output "DP-4" {
+	mode "2560x1440@143.964"
 	position x=2560 y=0
 }
 
-output "DP-2" {
+output "DP-5" {
 	position x=5120 y=0
 }
 
-output "DP-3" {
+output "DP-6" {
 	position x=0 y=0
 }
 
-output "HDMI-A-1" {
+output "HDMI-A-2" {
     transform "90"
     position x=3640 y=1440
 }
@@ -130,28 +131,28 @@ output "HDMI-A-1" {
 
 // Left monitor workspaces
 workspace "chat" {
-    open-on-output "DP-3"
+    open-on-output "DP-6"
 }
 
 // center monitor workspaces
 
 workspace "web" {
-    open-on-output "DP-1"
+    open-on-output "DP-4"
 }
 
 workspace "slice" {
-    open-on-output "DP-1"
+    open-on-output "DP-4"
 }
 
 
 // right monitor
 workspace "emacs" {
-    open-on-output "DP-2"
+    open-on-output "DP-5"
 }
 
 // Waveshare 11.9 screen
 workspace "mon" {
-    open-on-output "HDMI-A-1"
+    open-on-output "HDMI-A-2"
 }
 
 // Settings that influence how windows are positioned and sized.
@@ -402,7 +403,8 @@ window-rule {
 window-rule {
     match app-id=r#"Plexamp$"# title="^Plexamp$"
     open-on-workspace "mon"
-    max-height 300
+    open-floating true
+    default-window-height { fixed 300; }
 }
 
 window-rule {
@@ -505,12 +507,22 @@ binds {
     // For example, this is a standard bind to toggle the screen reader (orca).
     Super+Alt+S allow-when-locked=true hotkey-overlay-title=null { spawn-sh "pkill orca || exec orca"; }
 
+    // Rate the track Plexamp is playing, 1-5 stars. Plexamp's own rating
+    // shortcuts can't work here: Electron asks xdg-desktop-portal for the grab
+    // and no portal backend on niri implements it, so registration fails
+    // silently. niri owns the keyboard, so it does this instead.
+    Super+Alt+1 hotkey-overlay-title="Rate 1 star"  { spawn "plexrate-set" "2"; }
+    Super+Alt+2 hotkey-overlay-title="Rate 2 stars" { spawn "plexrate-set" "4"; }
+    Super+Alt+3 hotkey-overlay-title="Rate 3 stars" { spawn "plexrate-set" "6"; }
+    Super+Alt+4 hotkey-overlay-title="Rate 4 stars" { spawn "plexrate-set" "8"; }
+    Super+Alt+5 hotkey-overlay-title="Rate 5 stars" { spawn "plexrate-set" "10"; }
+
     // Example volume keys mappings for PipeWire & WirePlumber.
     // The allow-when-locked=true property makes them work even when the session is locked.
     // Using spawn-sh allows to pass multiple arguments together with the command.
-    XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1+"; }
-    XF86AudioLowerVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1-"; }
-    XF86AudioMute        allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
+    XF86AudioRaiseVolume allow-when-locked=true { spawn "plexvol" "up"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn "plexvol" "down"; }
+    XF86AudioMute        allow-when-locked=true { spawn "plexvol" "mute"; }
     XF86AudioMicMute     allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"; }
     
     XF86AudioNext 	 allow-when-locked=true { spawn-sh "playerctl next"; }

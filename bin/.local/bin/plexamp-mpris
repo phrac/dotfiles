@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""MPRIS D-Bus bridge for Plexamp.
+
+Registers as an MPRIS2 media player so playerctl and desktop media keys
+can control Plexamp via its local companion API.
+"""
+
+import sys
+import signal
+import threading
+import urllib.request
+import urllib.parse
+import xml.etree.ElementTree as ET
+
+import dbus
+import dbus.service
+import dbus.mainloop.glib
+from gi.repository import GLib
+
+PLEXAMP_BASE = "http://localhost:32500"
+POLL_INTERVAL_MS = 2000
+POLL_BACKOFF_MS = 30000
+BUS_NAME = "org.mpris.MediaPlayer2.plexamp"
+OBJECT_PATH = "/org/mpris/MediaPlayer2"
+
+MPRIS2_INTROSPECT = """<!DOCTYPE node PUBLIC
+  "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+  "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <method name="Quit"/>
+    <method name="Raise"/>
+    <property name="CanQuit" type="b" access="read"/>
+    <property name="CanRaise" type="b" access="read"/>
+    <property name="HasTrackList" type="b" access="read"/>
+    <property name="Identity" type="s" access="read"/>
+    <property name="DesktopEntry" type="s" access="read"/>
+    <property name="SupportedUriSchemes" type="as" access="read"/>
+    <property name="SupportedMimeTypes" type="as" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <method name="Next"/>
+    <method name="Previous"/>
+    <method name="Pause"/>
+    <method name="PlayPause"/>
+    <method name="Stop"/>
+    <method name="Play"/>
+    <method name="Seek">
+      <arg direction="in" type="x" name="Offset"/>
+    </method>
+    <method name="SetPosition">
+      <arg direction="in" type="o" name="TrackId"/>
+      <arg direction="in" type="x" name="Position"/>
+    </method>
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+    <property name="Position" type="x" access="read"/>
+    <property name="CanGoNext" type="b" access="read"/>
+    <property name="CanGoPrevious" type="b" access="read"/>
+    <property name="CanPlay" type="b" access="read"/>
+    <property name="CanPause" type="b" access="read"/>
+    <property name="CanSeek" type="b" access="read"/>
+    <property name="CanControl" type="b" access="read"/>
+    <property name="Volume" type="d" access="readwrite"/>
+    <signal name="Seeked">
+      <arg type="x" name="Position"/>
+    </signal>
+  </interface>
+  <interface name="org.freedesktop.DBus.Properties">
+    <method name="Get">
+      <arg direction="in" type="s" name="interface_name"/>
+      <arg direction="in" type="s" name="property_name"/>
+      <arg direction="out" type="v"/>
+    </method>
+    <method name="GetAll">
+      <arg direction="in" type="s" name="interface_name"/>
+      <arg direction="out" type="a{sv}"/>
+    </method>
+    <method name="Set">
+      <arg direction="in" type="s" name="interface_name"/>
+      <arg direction="in" type="s" name="property_name"/>
+      <arg direction="in" type="v" name="value"/>
+    </method>
+    <signal name="PropertiesChanged">
+      <arg type="s" name="interface_name"/>
+      <arg type="a{sv}" name="changed_properties"/>
+      <arg type="as" name="invalidated_properties"/>
+    </signal>
+  </interface>
+</node>"""
+
+_cmd_id = 10
+
+
+def _next_cmd():
+    global _cmd_id
+    _cmd_id += 1
+    return _cmd_id
+
+
+_plexamp_available = True
+
+
+def plexamp_cmd(path, **params):
+    global _plexamp_available
+    params["commandID"] = _next_cmd()
+    url = f"{PLEXAMP_BASE}{path}?{urllib.parse.urlencode(params)}"
+    try:
+        with urllib.request.urlopen(url, timeout=2) as resp:
+            data = resp.read().decode()
+            if not _plexamp_available:
+                print("plexamp-mpris: Plexamp is back", file=sys.stderr)
+                _plexamp_available = True
+            return data
+    except Exception:
+        if _plexamp_available:
+            print("plexamp-mpris: Plexamp unavailable, backing off", file=sys.stderr)
+            _plexamp_available = False
+        return None
+
+
+def poll_timeline():
+    raw = plexamp_cmd("/player/timeline/poll", wait=0)
+    if not raw:
+        return None
+    try:
+        root = ET.fromstring(raw)
+        for tl in root.findall("Timeline"):
+            if tl.get("type") == "music":
+                return tl.attrib
+    except ET.ParseError:
+        pass
+    return None
+
+
+class PlexampMPRIS(dbus.service.Object):
+    def __init__(self, bus):
+        super().__init__(bus, OBJECT_PATH)
+        self._bus = bus
+        self._state = {}
+        self._prev_status = None
+        self._prev_metadata = None
+        self._backing_off = False
+
+    # -- Introspection --
+    @dbus.service.method("org.freedesktop.DBus.Introspectable", out_signature="s")
+    def Introspect(self):
+        return MPRIS2_INTROSPECT
+
+    # -- org.mpris.MediaPlayer2 --
+    @dbus.service.method("org.mpris.MediaPlayer2")
+    def Raise(self):
+        pass
+
+    @dbus.service.method("org.mpris.MediaPlayer2")
+    def Quit(self):
+        pass
+
+    # -- org.mpris.MediaPlayer2.Player --
+    @dbus.service.method("org.mpris.MediaPlayer2.Player")
+    def Play(self):
+        plexamp_cmd("/player/playback/play")
+
+    @dbus.service.method("org.mpris.MediaPlayer2.Player")
+    def Pause(self):
+        plexamp_cmd("/player/playback/pause")
+
+    @dbus.service.method("org.mpris.MediaPlayer2.Player")
+    def PlayPause(self):
+        plexamp_cmd("/player/playback/playPause")
+
+    @dbus.service.method("org.mpris.MediaPlayer2.Player")
+    def Stop(self):
+        plexamp_cmd("/player/playback/stop")
+
+    @dbus.service.method("org.mpris.MediaPlayer2.Player")
+    def Next(self):
+        plexamp_cmd("/player/playback/skipNext")
+
+    @dbus.service.method("org.mpris.MediaPlayer2.Player")
+    def Previous(self):
+        plexamp_cmd("/player/playback/skipPrevious")
+
+    @dbus.service.method("org.mpris.MediaPlayer2.Player", in_signature="x")
+    def Seek(self, offset_us):
+        tl = self._state
+        cur_ms = int(tl.get("time", 0))
+        new_ms = max(0, cur_ms + offset_us // 1000)
+        plexamp_cmd("/player/playback/seekTo", offset=new_ms)
+
+    @dbus.service.method("org.mpris.MediaPlayer2.Player", in_signature="ox")
+    def SetPosition(self, track_id, position_us):
+        plexamp_cmd("/player/playback/seekTo", offset=position_us // 1000)
+
+    # -- Properties --
+    @dbus.service.method(
+        "org.freedesktop.DBus.Properties",
+        in_signature="ss",
+        out_signature="v",
+    )
+    def Get(self, interface, prop):
+        return self._get_prop(interface, prop)
+
+    @dbus.service.method(
+        "org.freedesktop.DBus.Properties",
+        in_signature="s",
+        out_signature="a{sv}",
+    )
+    def GetAll(self, interface):
+        if interface == "org.mpris.MediaPlayer2":
+            return {
+                "CanQuit": dbus.Boolean(False),
+                "CanRaise": dbus.Boolean(False),
+                "HasTrackList": dbus.Boolean(False),
+                "Identity": dbus.String("Plexamp"),
+                "DesktopEntry": dbus.String("plexamp"),
+                "SupportedUriSchemes": dbus.Array([], signature="s"),
+                "SupportedMimeTypes": dbus.Array([], signature="s"),
+            }
+        elif interface == "org.mpris.MediaPlayer2.Player":
+            return {
+                "PlaybackStatus": dbus.String(self._playback_status()),
+                "Metadata": self._metadata(),
+                "Position": dbus.Int64(self._position_us()),
+                "CanGoNext": dbus.Boolean(True),
+                "CanGoPrevious": dbus.Boolean(True),
+                "CanPlay": dbus.Boolean(True),
+                "CanPause": dbus.Boolean(True),
+                "CanSeek": dbus.Boolean(True),
+                "CanControl": dbus.Boolean(True),
+                "Volume": dbus.Double(self._volume()),
+            }
+        return {}
+
+    @dbus.service.method(
+        "org.freedesktop.DBus.Properties",
+        in_signature="ssv",
+    )
+    def Set(self, interface, prop, value):
+        if interface == "org.mpris.MediaPlayer2.Player" and prop == "Volume":
+            vol = int(float(value) * 100)
+            plexamp_cmd("/player/playback/setParameters", volume=vol)
+
+    @dbus.service.signal(
+        "org.freedesktop.DBus.Properties",
+        signature="sa{sv}as",
+    )
+    def PropertiesChanged(self, interface, changed, invalidated):
+        pass
+
+    # -- Internal helpers --
+    def _get_prop(self, interface, prop):
+        all_props = self.GetAll(interface)
+        if prop in all_props:
+            return all_props[prop]
+        raise dbus.exceptions.DBusException(
+            f"Property {prop} not found",
+            name="org.freedesktop.DBus.Error.UnknownProperty",
+        )
+
+    def _playback_status(self):
+        state = self._state.get("state", "stopped")
+        return {"playing": "Playing", "paused": "Paused"}.get(state, "Stopped")
+
+    def _position_us(self):
+        return int(self._state.get("time", 0)) * 1000
+
+    def _volume(self):
+        return int(self._state.get("volume", 100)) / 100.0
+
+    def _metadata(self):
+        tl = self._state
+        md = {}
+        key = tl.get("key", "")
+        md["mpris:trackid"] = dbus.ObjectPath(
+            f"/org/plexamp/track/{key.replace('/', '_')}" if key else "/org/plexamp/track/none"
+        )
+        duration_ms = int(tl.get("duration", 0))
+        if duration_ms:
+            md["mpris:length"] = dbus.Int64(duration_ms * 1000)
+        title = tl.get("title", "")
+        if title:
+            md["xesam:title"] = dbus.String(title)
+        artist = tl.get("grandparentTitle", "")
+        if artist:
+            md["xesam:artist"] = dbus.Array([dbus.String(artist)], signature="s")
+        album = tl.get("parentTitle", "")
+        if album:
+            md["xesam:album"] = dbus.String(album)
+        art = tl.get("art", "")
+        if art:
+            md["mpris:artUrl"] = dbus.String(art)
+        return dbus.Dictionary(md, signature="sv")
+
+    def update(self):
+        tl = poll_timeline()
+        if tl is None:
+            if not _plexamp_available and not self._backing_off:
+                self._backing_off = True
+                GLib.timeout_add(POLL_BACKOFF_MS, self.update)
+                return False  # stop current fast timer
+            return True
+        self._state = tl
+
+        status = self._playback_status()
+        metadata = self._metadata()
+
+        changed = {}
+        if status != self._prev_status:
+            changed["PlaybackStatus"] = dbus.String(status)
+            self._prev_status = status
+        if metadata != self._prev_metadata:
+            changed["Metadata"] = metadata
+            self._prev_metadata = metadata
+
+        if changed:
+            self.PropertiesChanged("org.mpris.MediaPlayer2.Player", changed, [])
+
+        if self._backing_off:
+            self._backing_off = False
+            GLib.timeout_add(POLL_INTERVAL_MS, self.update)
+            return False  # stop backoff timer
+        return True
+
+
+def main():
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+
+    try:
+        bus_name = dbus.service.BusName(
+            BUS_NAME, bus, do_not_queue=True, replace_existing=True
+        )
+    except dbus.exceptions.NameExistsException:
+        print("Another plexamp-mpris instance is already running.", file=sys.stderr)
+        sys.exit(1)
+
+    player = PlexampMPRIS(bus)
+    player.update()
+
+    loop = GLib.MainLoop()
+    GLib.timeout_add(POLL_INTERVAL_MS, player.update)
+    signal.signal(signal.SIGINT, lambda *_: loop.quit())
+    signal.signal(signal.SIGTERM, lambda *_: loop.quit())
+
+    print("plexamp-mpris bridge running")
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()

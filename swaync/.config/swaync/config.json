@@ -8,7 +8,7 @@
   "control-center-layer": "top",
   "layer-shell": true,
   "layer-shell-cover-screen": true,
-  "notification-window-preferred-output": "DP-2",
+  "notification-window-preferred-output": "DP-5",
   "control-center-margin-top": 8,
   "control-center-margin-bottom": 8,
   "control-center-margin-right": 24,

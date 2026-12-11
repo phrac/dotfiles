@@ -83,7 +83,8 @@ All three monitors on a normal day. Private content (chat messages, browser tabs
 | `wofi` | `~/.config/wofi/` | Launcher theme, shared with the bars' menus |
 | `kitty` | `~/.config/kitty/` | Terminal |
 | `thunar` | `~/.config/Thunar/` | File manager: Quick Look custom action, bound to <kbd>Space</kbd> |
-| `bin` | `~/.local/bin/` | `quicklook`, the Sushi helper the Thunar action calls |
+| `bin` | `~/.local/bin/` | `quicklook`, the Sushi helper the Thunar action calls; the Plexamp helpers `plexvol`, `plexrate-set` and `plexamp-mpris` |
+| `plexamp` | `~/.config/systemd/user/`, `~/.local/share/applications/` | The `plexamp-mpris` user service and a Plexamp launcher with the Wayland fix |
 | `zsh` | `~/.zshrc` | Shell (oh-my-zsh) |
 | `emacs` | `~/.doom.d/` | Doom Emacs |
 
@@ -117,7 +118,7 @@ Everything is a [GNU stow](https://www.gnu.org/software/stow/) package:
 ```sh
 git clone https://github.com/phrac/dotfiles ~/dotfiles
 cd ~/dotfiles
-stow niri waybar swaync wofi kitty thunar bin zsh
+stow niri waybar swaync wofi kitty thunar bin plexamp zsh
 ```
 
 If a config file already exists, stow refuses to overwrite it. Move the file out of the way first, or run `stow --adopt` and then use `git diff` to review what it pulled in.
@@ -135,6 +136,7 @@ Enable the notification daemon as a user service. niri starts Waybar itself.
 
 ```sh
 systemctl --user enable --now swaync
+systemctl --user enable --now plexamp-mpris   # playerctl / media keys for Plexamp
 ```
 
 ### Make it yours
@@ -150,7 +152,7 @@ Personal hosts and IDs are replaced with placeholders. Set these before you use 
 | `scripts/hermes`, `config.jsonc` | `agent-host` | The machine running Hermes |
 | `scripts/gpu` | `dev=/sys/devices/...` | Your GPU's PCI path (`readlink -f /sys/class/drm/card*/device`) |
 | `config.jsonc` | `/mnt/nas` | Your NAS mount |
-| `niri/config.kdl`, `swaync/config.json` | `DP-1`/`DP-2`/`DP-3` | Your outputs (`niri msg outputs`). Pop-ups are pinned to the right monitor |
+| `niri/config.kdl`, `swaync/config.json` | `DP-4`/`DP-5`/`DP-6`, `HDMI-A-2` | Your outputs (`niri msg outputs`). These are real names, not placeholders. Pop-ups are pinned to the right monitor |
 
 If you don't run some of these services, drop the matching module from `config.jsonc`.
 
@@ -167,11 +169,15 @@ If you don't run some of these services, drop the matching module from `config.j
 | <kbd>Super</kbd>+<kbd>Q</kbd> | Close window |
 | <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>/</kbd> | All keybinds |
 | <kbd>Space</kbd> (in Thunar) | Quick Look the selected file |
+| <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>5</kbd> | Rate the playing Plexamp track 1–5 stars, on whatever device is playing it |
+| Volume keys / mute | Local volume, or the volume of a Plexamp player elsewhere on the LAN when this desktop is acting as its remote (`plexvol`) |
 
 ## Notes
 
 - **One Waybar process for both bars.** `config.jsonc` is an array holding the top and bottom bars. With two separate Waybar processes, a reload (`SIGUSR2`) aborts one of them in GLib's D-Bus code.
 - **Some tooltips can't be styled.** Waybar shows the `cpu`, `memory`, `temperature`, `disk`, `wireplumber` and `wlr/taskbar` tooltips as plain text, so Pango markup there appears as raw `<span>` tags. Those modules use the same layout in plain text. Custom modules and `clock` render markup, which is why Now Playing is a script rather than the built-in `mpris` module, and the notification module must not set `"escape": true`, because `tip.jq` already escapes.
+- **Plexamp as a remote.** When the desktop's Plexamp is idle and another Plexamp on the LAN is playing, `plexvol` finds it with Plex's GDM broadcast and sets its volume through that player's companion API on port 32500. Otherwise it falls back to `wpctl`.
+- **The Plexamp beta (WebKitGTK) shows a blank window** because the AppImage bundles an old `libwayland-client` that the system Mesa can't use (`Could not create default EGL display: EGL_BAD_PARAMETER`). The launcher in `plexamp/` preloads the system copy.
 - **Thunar overwrites `accels.scm` on exit,** which replaces the stow symlink with a regular file. The Space binding survives, but later shortcut changes won't reach the repo until you copy the file back.
 - **swaync replaces mako.** Only one notification daemon can own `org.freedesktop.Notifications`.
 - Waybar runs each module once per monitor. Anything that keeps state (tokens/s deltas, `checkupdates`) needs the take-turns-and-share-the-result pattern described above.

@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Set the rating of the track Plexamp is playing, to an exact value.
+#   plexrate-set <0-10>    two per star: 6 = 3 stars, 0 clears the rating
+#
+# The playing track is looked up on the Plex Media Server first, so this rates
+# whatever Plexamp is actually playing anywhere on the network (a headless player,
+# a phone, the desktop). Only if the server reports no session does it fall
+# back to this machine's own MPRIS player. That matters here because a local
+# Plexamp that is merely paused still answers playerctl, and its tracks used
+# to soak up ratings meant for another device.
+#
+# Needs ~/.config/waybar/plex.env: PLEX_URL + PLEX_TOKEN (never commit it).
+# The chosen value is cached for waybar's nowplaying module, which reads that
+# file to draw stars - Plexamp never displays a rating set from outside itself.
+conf=$HOME/.config/waybar/plex.env
+[[ -r $conf ]] || { notify-send -a Plexamp "Rating not set up" "Create $conf with PLEX_URL and PLEX_TOKEN"; exit 1; }
+source "$conf"
+
+new=${1:-}
+[[ $new =~ ^[0-9]+$ ]] && (( new <= 10 )) || { echo "usage: plexrate-set <0-10>  (two per star)" >&2; exit 2; }
+
+# 1. Ask the server what is really playing. A Plexamp session names itself in
+#    <Player product=…>, and the item it belongs to holds the ratingKey /:/rate
+#    wants. /status/sessions nests <Player>/<Session> inside <Metadata>, but the
+#    flat sibling form shows up too (older servers, some proxies), so walk both.
+xml=$(curl -fsS -H "X-Plex-Token: $PLEX_TOKEN" "$PLEX_URL/status/sessions" 2>/dev/null)
+key=$(xml="$xml" python3 - <<'PY'
+import os, sys, xml.etree.ElementTree as ET
+try:
+    root = ET.fromstring(os.environ["xml"])
+except Exception:
+    sys.exit()
+
+
+def is_plexamp(pl):
+    return pl is not None and "plexamp" in (pl.get("product") or "").lower()
+
+
+def rate_key(el):
+    return el.get("ratingKey") or (el.get("key") or "").rpartition("/")[2]
+
+
+parents = {c: p for p in root.iter() for c in p}
+for m in root.iter("Metadata"):
+    if not is_plexamp(m.find("Player")):            # nested form
+        continue
+    k = rate_key(m)
+    if k:
+        print(k); sys.exit()
+
+# flat form: Metadata followed by sibling Player/Session under the same parent
+for parent in root.iter():
+    kids = list(parent)
+    for i, el in enumerate(kids):
+        if el.tag != "Metadata":
+            continue
+        for sib in kids[i + 1:]:
+            if sib.tag == "Metadata":
+                break
+            if sib.tag == "Player" and is_plexamp(sib):
+                k = rate_key(el)
+                if k:
+                    print(k); sys.exit()
+PY
+)
+[[ -n $key ]] && what=server
+
+# 2. Fall back to this machine's own player, if it has something loaded.
+if [[ -z $key ]]; then
+  trackid=$(playerctl -p Plexamp metadata mpris:trackid 2>/dev/null)
+  [[ $trackid =~ /library/metadata/([0-9]+) ]] && key=${BASH_REMATCH[1]} && what=local
+fi
+[[ -n $key ]] || exit 0            # nothing playing anywhere: stay quiet
+
+cache=${XDG_RUNTIME_DIR:-/tmp}/waybar-plexrating-$key
+
+# An absolute value, so read the server's opinion rather than the cache, which
+# only ever tracks what these scripts wrote.
+cur=$(curl -fsS -H "X-Plex-Token: $PLEX_TOKEN" "$PLEX_URL/library/metadata/$key" 2>/dev/null \
+      | tr ' ' '\n' | grep -o 'userRating="[0-9.]*"' | head -1 | cut -d'"' -f2)
+cur=$(awk -v r="${cur:-0}" 'BEGIN { printf "%d", r * 10 + 0.5 }')
+(( new == cur )) && { rm -f "$cache"; exit 0; }   # already right; drop stale cache
+
+# Plex rates 0–10 (two per star); -1 clears the rating. /:/rate wants the bare
+# ratingKey - sending /library/metadata/<id> makes the server 500.
+send=$new; (( new == 0 )) && send=-1
+curl -fsS -X PUT -H "X-Plex-Token: $PLEX_TOKEN" \
+  "$PLEX_URL/:/rate?key=$key&identifier=com.plexapp.plugins.library&rating=$send" >/dev/null \
+  || { notify-send -a Plexamp "Rating failed" "Couldn't reach $PLEX_URL"; exit 1; }
+
+echo "$new" > "$cache"
+# what=server means the track came from the playing session (any device);
+# what=local means only this machine's paused player had something loaded.
+pkill -RTMIN+12 -x waybar
