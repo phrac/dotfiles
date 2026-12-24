@@ -61,16 +61,20 @@ jq -nc \
   def n: tonumber? // 0;
   def gb: (n / 1073741824 * 10 | round / 10 | tostring);
   ($running|n) as $r | ($waiting|n) as $w | ($rate|n) as $tps
+  # radiance /health: old builds had .model; newer ones map name -> state under .models.
+  | ($h.model // ([$h.models // {} | to_entries[] | select(.value == "resident") | .key] | join(", "))
+     | if . == "" then "no model loaded" else . end) as $model
+  | (if $h.queue_cap then " (cap \($h.queue_cap))" else "" end) as $cap
   | (if $l0 == "" then "" else " <span color=\"#a3be8c\">󰢮</span> \($l0)% \($l1)%" end) as $gpu
   | {
-      text: ("<span color=\"#88c0d0\">󰒋</span> \($h.model) · "
+      text: ("<span color=\"#88c0d0\">󰒋</span> \($model) · "
              + (if $r > 0 then "\($tps) t/s · \($r) req" + (if $w > 0 then " (+\($w))" else "" end)
                 else "idle" end)
              + $gpu),
       class: (if $w > 0 then "queued" elif $r > 0 then "busy" else "idle" end),
       tooltip: ([
-        "llm-host · radiance · \($h.model)",
-        "Requests   \($r) running, \($w) waiting (cap \($h.queue_cap))",
+        "llm-host · radiance · \($model)",
+        "Requests   \($r) running, \($w) waiting\($cap)",
         "Speed      \($tps) tok/s",
         "KV cache   \(($kv|n) * 100 | round)%",
         "Generated  \($gen|n) tokens total",

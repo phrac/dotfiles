@@ -106,7 +106,7 @@ def set_remote(host, vol):
 
 def local(action):
     sink = "@DEFAULT_AUDIO_SINK@"
-    cmd = {"up": ["wpctl", "set-volume", sink, WPCTL_STEP + "+"],
+    cmd = {"up": ["wpctl", "set-volume", "-l", "1.0", sink, WPCTL_STEP + "+"],
            "down": ["wpctl", "set-volume", sink, WPCTL_STEP + "-"],
            "mute": ["wpctl", "set-mute", sink, "toggle"]}[action]
     subprocess.run(cmd)

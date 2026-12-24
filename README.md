@@ -170,13 +170,14 @@ If you don't run some of these services, drop the matching module from `config.j
 | <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>/</kbd> | All keybinds |
 | <kbd>Space</kbd> (in Thunar) | Quick Look the selected file |
 | <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>5</kbd> | Rate the playing Plexamp track 1–5 stars, on whatever device is playing it |
-| Volume keys / mute | Local volume, or the volume of a Plexamp player elsewhere on the LAN when this desktop is acting as its remote (`plexvol`) |
+| Volume keys / mute | Desktop audio (`wpctl`, capped at 100%) |
+| <kbd>Ctrl</kbd> + volume keys / mute | The volume of a Plexamp player elsewhere on the LAN when this desktop is acting as its remote (`plexvol`) |
 
 ## Notes
 
 - **One Waybar process for both bars.** `config.jsonc` is an array holding the top and bottom bars. With two separate Waybar processes, a reload (`SIGUSR2`) aborts one of them in GLib's D-Bus code.
 - **Some tooltips can't be styled.** Waybar shows the `cpu`, `memory`, `temperature`, `disk`, `wireplumber` and `wlr/taskbar` tooltips as plain text, so Pango markup there appears as raw `<span>` tags. Those modules use the same layout in plain text. Custom modules and `clock` render markup, which is why Now Playing is a script rather than the built-in `mpris` module, and the notification module must not set `"escape": true`, because `tip.jq` already escapes.
-- **Plexamp as a remote.** When the desktop's Plexamp is idle and another Plexamp on the LAN is playing, `plexvol` finds it with Plex's GDM broadcast and sets its volume through that player's companion API on port 32500. Otherwise it falls back to `wpctl`.
+- **Plexamp as a remote.** When the desktop's Plexamp is idle and another Plexamp on the LAN is playing, `plexvol` finds it with Plex's GDM broadcast and sets its volume through that player's companion API on port 32500. Otherwise it falls back to `wpctl`. It is bound to <kbd>Ctrl</kbd> + the volume keys, so the plain keys always control desktop audio.
 - **The Plexamp beta (4.50) publishes MPRIS as `plexamp`,** lowercase; 4.13 used `Plexamp`, and `playerctl -p` is case-sensitive. It shows a remote player's track too, but leaves out the track id and rating (hence `plextrack`) and doesn't advance the position while acting as a remote.
 - **The Plexamp beta (WebKitGTK) shows a blank window** because the AppImage bundles an old `libwayland-client` that the system Mesa can't use (`Could not create default EGL display: EGL_BAD_PARAMETER`). The launcher in `plexamp/` preloads the system copy.
 - **Thunar overwrites `accels.scm` on exit,** which replaces the stow symlink with a regular file. The Space binding survives, but later shortcut changes won't reach the repo until you copy the file back.
